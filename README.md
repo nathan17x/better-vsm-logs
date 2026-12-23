@@ -41,40 +41,54 @@ A skip or seek acts like a real VSM log rotation. The current file is closed, mo
 
 Other options: `--speed 10`, `--paused`, `--port 4100`, `--source <file>`, `--out <dir>`.
 
-## Run with Docker
+## Run it for real
 
-One container runs the web app and the demo replayer together. It starts with Docker and comes back after a crash or reboot (`restart: unless-stopped`).
+One container, started with Docker and brought back after a crash or reboot (`restart: unless-stopped`):
 
 ```bash
 docker compose up -d --build
 ```
 
-Then open http://localhost:3000. Stop `pnpm dev` first, since both use port 3000.
+Open http://localhost:3000/config and fill in the primary and secondary servers:
 
-- **Sample log:** it's mounted from the project folder, not copied into the image. To run this on another machine, copy the log there too.
-- **After a restart:** the replay begins again at `DEMO_START`. `DEMO_SPEED` sets the starting speed.
-- **Real logs:** in `compose.yaml`, set `DEMO: "0"`, remove the sample log mount and uncomment the `/logs` mount. The other `VSM_*` settings from `.env.example` can go under `environment`. Leave `VSM_LOG_DIR` alone; it's already `/logs`.
-- **Access:** the app has no login. Anyone who can reach port 3000 can read the logs.
+| Field | Example | Notes |
+| --- | --- | --- |
+| Address | `10.0.0.10` | IP or host name. |
+| Log folder | `Logs` or `D$\VSM\Logs` | Share name, then subfolders. You can also paste a whole `\\server\share\folder` path. `D$`-style admin shares need an administrator account, so a dedicated share is better. |
+| Username | `DOMAIN\vsmreader` | Use an account that can only read that one folder. |
+| Password | | Stored unencrypted in the container's `config` volume, readable only by the app. Never sent back to the browser. |
 
-## Production
+**Test connection** signs in once and shows the active log and its last entry. **Save** applies right away, without a restart. Both servers are followed at the same time; switch between them at the top of the main page. There's no automatic failover.
 
-The app only needs to read the log folder. Mount the VSM log share **read-only** on the collector and set `VSM_LOG_DIR` (see `.env.example`):
+The app has no login. Anyone who can reach port 3000 can read the logs and change these settings, so keep it on a trusted network. Changing a server's address or username means entering its password again, so a saved password can't be redirected to another machine.
+
+### What this does to the VSM servers
+
+- Nothing is installed on them.
+- Each server gets one SMB session, kept open. Every `VSM_POLL_MS` (1 s) the active log is opened, its new bytes are read, and it's closed. Every `VSM_LIST_MS` (5 s) the folder is listed for a newer log.
+- Files are opened read-only with full sharing, so VSM can still write, rename and delete them. This was tested against Samba, not Windows: check a rotation on the secondary server first.
+- After an error, retries back off to one every 30 s. A refused login isn't retried until you save the settings again, so it can't lock the account.
+- After a long gap, the app skips to the end of the log instead of pulling more than 16 MB.
+
+The active log is the newest file matching `VSM_LOG_INCLUDE` and not `VSM_LOG_EXCLUDE` (`configSync` and `secondary` logs by default). See `.env.example` for all settings.
+
+### Add the demo
+
+This adds a "Demo" source that replays the sample log. The log is mounted from the project folder, never copied into the image.
 
 ```bash
-sudo mount -t cifs //vsm1a/Logs /mnt/vsm-logs -o ro,username=vsmreader,cache=none,actimeo=1
+docker compose -f compose.yaml -f compose.demo.yaml up -d --build
 ```
 
-What this means for the VSM box:
+## Development
 
-- Nothing is installed on it.
-- The load is one small SMB read of the new bytes every `VSM_POLL_MS`.
-- The file is opened and closed on every poll, so the collector never holds a handle that could stop VSM from renaming or zipping the log at rotation. Before relying on this, test a rotation while the collector is running.
+To reach SMB servers from `pnpm dev`, install the reader's one dependency:
 
-How the tailer finds the file:
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r smb/requirements.txt
+```
 
-- **Active file:** the newest file matching `VSM_LOG_INCLUDE`, excluding `VSM_LOG_EXCLUDE` (by default the `configSync` and `secondary` logs).
-- **Rotation:** when a newer file appears, the tailer finishes reading the old one, if it's still there, then switches.
-- **Truncation or replacement:** detected from the file shrinking or its file ID changing.
+`pnpm dev` keeps its settings in `data/config.json`.
 
 ## How events are grouped (`src/lib/vsm/grouper.ts`)
 
@@ -108,11 +122,15 @@ pnpm tsx scripts/inspect.ts "<file>.log" 13:41:58 storageGroup
 | --- | --- |
 | `docker/start.mjs` | Container entrypoint: runs the web app, plus the replayer in demo mode |
 | `demo/streamer.mjs` | Demo replayer with an HTTP control API (no dependencies) |
-| `src/lib/vsm/tailer.ts` | Polls the directory and file with open → read → close, handles rotation |
+| `smb/reader.py` | Read-only SMB access, one process per server |
+| `src/lib/vsm/source.ts` | Log folders: SMB or local |
+| `src/lib/vsm/config.ts` | Server settings: validation and storage |
+| `src/lib/vsm/tailer.ts` | Follows the active log, handles rotation and outages |
 | `src/lib/vsm/parser.ts` | Turns lines into entries (header plus continuation lines) |
 | `src/lib/vsm/grouper.ts` | Turns entries into events |
 | `src/lib/vsm/summarize.ts` | Turns an event into a title, details and category |
-| `src/lib/vsm/hub.ts` | One per server process; pushes updates to browsers |
+| `src/lib/vsm/hub.ts` | One hub per source; pushes updates to browsers |
+| `src/app/api/config` | Read, save and test server settings |
 | `src/app/api/stream` | SSE stream: a snapshot, then updates |
 | `src/app/api/events/[id]` | Raw lines for one event |
 | `src/app/api/demo/*` | Proxy to the demo streamer |
@@ -121,4 +139,3 @@ pnpm tsx scripts/inspect.ts "<file>.log" 13:41:58 storageGroup
 ## Not done yet
 
 - **Persistence.** Events are held in memory only (about the last 4000). PocketBase is the natural next step for history and search across restarts.
-- **SMB client.** The tailer has a `FileSource` interface. Today it uses the local filesystem (that is, a CIFS mount); an SMB client library could replace it if mounting isn't allowed.

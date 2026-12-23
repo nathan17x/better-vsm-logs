@@ -118,3 +118,34 @@ export interface TailerStatus {
   entriesTotal: number;
   pollMs: number;
 }
+
+export const SERVER_IDS = ["primary", "secondary"] as const;
+export type ServerId = (typeof SERVER_IDS)[number];
+/** Where events come from: a configured server, or a local folder / the demo replayer. */
+export type SourceId = ServerId | "local" | "demo";
+
+/** One server on the config page. The password itself never leaves the server. */
+export interface ServerSettings {
+  address: string;
+  folder: string;
+  username: string;
+  hasPassword: boolean;
+}
+
+export interface SourceInfo {
+  id: SourceId;
+  label: string;
+  /** "stopped": the login was refused, so it waits for new settings. */
+  state: "connecting" | "ok" | "error" | "stopped";
+  error: string | null;
+  file: string | null;
+}
+
+/** Result of "Test connection". */
+export interface TestResult {
+  ok: boolean;
+  message: string;
+  file?: string;
+  size?: number;
+  lastEntry?: string;
+}

@@ -86,6 +86,8 @@ const AMBIENT: Record<string, { gap: number; span: number }> = {
 const REF_RE = /[AB]#(\d+)-\d+/g;
 
 export class Grouper {
+  /** Keeps event ids unique across servers. */
+  idPrefix = "";
   private groups = new Map<string, Group>();
   private tagIndex = new Map<string, Group>();
   private entityIndex = new Map<string, Group>();
@@ -347,7 +349,7 @@ export class Grouper {
   private newGroup(kind: GroupKind, e: LogEntry, key?: string, ambient = false): Group {
     const seq = this.nextId++;
     const g: Group = {
-      id: `${Date.now().toString(36)}-${seq.toString(36)}`,
+      id: `${this.idPrefix}${Date.now().toString(36)}-${seq.toString(36)}`,
       seq,
       kind,
       ambient,

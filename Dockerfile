@@ -7,14 +7,23 @@ COPY . .
 ENV BUILD_STANDALONE=1 NEXT_TELEMETRY_DISABLED=1
 RUN pnpm build
 
+FROM node:22-slim AS smb
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip
+COPY smb/requirements.txt ./
+RUN pip install --no-cache-dir --target=/smb-lib -r requirements.txt
+
 FROM node:22-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 VSM_LOG_DIR=/logs
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 \
+  VSM_CONFIG_FILE=/data/config.json PYTHONPATH=/smb-lib PYTHONDONTWRITEBYTECODE=1
+COPY --from=smb /smb-lib /smb-lib
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
+COPY smb ./smb
 COPY demo ./demo
 COPY docker/start.mjs ./start.mjs
-RUN mkdir -p /data /logs && chown node:node /data
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

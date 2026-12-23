@@ -45,3 +45,8 @@ next-env.d.ts
 /demo-logs
 # sample logs
 *.log
+
+# server settings (passwords)
+/data
+/.venv
+__pycache__

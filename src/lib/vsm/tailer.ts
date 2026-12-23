@@ -1,61 +1,21 @@
 import { EventEmitter } from "node:events";
-import fs from "node:fs/promises";
-import path from "node:path";
-
-/**
- * Where the log files live. In production this is the VSM log folder reached over SMB — either a
- * read-only CIFS mount on the collector (then LocalFileSource works as-is) or an SMB client library.
- * Every read is open -> read -> close so no handle is ever held on the VSM server's file, which
- * would otherwise block VSM from renaming / zipping it at rotation.
- */
-export interface FileSource {
-  list(dir: string): Promise<{ name: string; size: number; mtimeMs: number }[]>;
-  stat(file: string): Promise<{ size: number; id: string; mtimeMs: number } | null>;
-  read(file: string, offset: number, length: number): Promise<Buffer>;
-}
-
-export class LocalFileSource implements FileSource {
-  async list(dir: string) {
-    const names = await fs.readdir(dir).catch(() => [] as string[]);
-    const out: { name: string; size: number; mtimeMs: number }[] = [];
-    for (const name of names) {
-      const st = await fs.stat(path.join(dir, name)).catch(() => null);
-      if (st?.isFile()) out.push({ name, size: st.size, mtimeMs: st.mtimeMs });
-    }
-    return out;
-  }
-
-  async stat(file: string) {
-    const st = await fs.stat(file).catch(() => null);
-    if (!st) return null;
-    // ino + birthtime identifies "same name, new file" (rotation that reuses a name).
-    return { size: st.size, id: `${st.ino}:${st.birthtimeMs}`, mtimeMs: st.mtimeMs };
-  }
-
-  async read(file: string, offset: number, length: number) {
-    const fh = await fs.open(file, "r");
-    try {
-      const buf = Buffer.allocUnsafe(length);
-      const { bytesRead } = await fh.read(buf, 0, length, offset);
-      return buf.subarray(0, bytesRead);
-    } finally {
-      await fh.close();
-    }
-  }
-}
+import { SourceError, type FileSource } from "./source";
 
 export interface TailerOptions {
-  dir: string;
+  source: FileSource;
   /** Files that can be the active log. */
   include: RegExp;
   /** Auxiliary logs to ignore (configSync / secondary). */
   exclude: RegExp;
   pollMs: number;
+  /** How often to look for a newer file. Polls in between only read the active one. */
+  listMs: number;
   /** On first start, begin this many bytes before the end of the active file. */
   backfillBytes: number;
   /** Largest single read; bigger backlogs are read in several polls. */
   maxReadBytes: number;
-  source?: FileSource;
+  /** Further behind than this (after an outage), skip to the last `backfillBytes` rather than pull it all. */
+  maxBacklogBytes: number;
 }
 
 /**
@@ -65,7 +25,7 @@ export interface TailerOptions {
  *   'poll'  ()                  – after each poll
  */
 export class LogTailer extends EventEmitter {
-  readonly opts: Required<TailerOptions>;
+  readonly opts: TailerOptions;
   file: string | null = null;
   fileId: string | null = null;
   offset = 0;
@@ -77,10 +37,14 @@ export class LogTailer extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private stopped = true;
   private firstFile = true;
+  private lastListAt = 0;
+  private failures = 0;
+  /** Set when polling has given up until the settings change. */
+  halted = false;
 
   constructor(opts: TailerOptions) {
     super();
-    this.opts = { source: new LocalFileSource(), ...opts };
+    this.opts = opts;
   }
 
   start() {
@@ -92,6 +56,7 @@ export class LogTailer extends EventEmitter {
   stop() {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    this.opts.source.dispose();
   }
 
   private schedule(ms: number) {
@@ -100,75 +65,91 @@ export class LogTailer extends EventEmitter {
   }
 
   private fail(e: unknown) {
+    if (this.stopped) return;
     this.error = e instanceof Error ? e.message : String(e);
     this.emit("poll");
-    this.schedule(this.opts.pollMs * 2);
+    if (e instanceof SourceError && e.fatal) {
+      this.halted = true;
+      return;
+    }
+    // Back off so a struggling server isn't hammered with reconnects.
+    this.schedule(Math.min(30_000, this.opts.pollMs * 2 ** ++this.failures));
   }
 
   private async poll() {
-    const { dir, include, exclude, source, pollMs, maxReadBytes } = this.opts;
-    this.lastPollAt = Date.now();
+    const { include, exclude, source, pollMs, listMs, maxReadBytes, maxBacklogBytes, backfillBytes } = this.opts;
+    const now = Date.now();
 
-    // 1. Which file is active? Newest matching file by mtime.
-    const files = (await source.list(dir)).filter((f) => include.test(f.name) && !exclude.test(f.name));
-    files.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-    const active = files[0]?.name ?? null;
-
-    if (active && active !== this.file) {
-      // Finish whatever is left of the old file (if it hasn't been moved away yet).
-      if (this.file) await this.drain(path.join(dir, this.file)).catch(() => {});
-      await this.switchTo(active, "rotated");
-    }
-    if (!this.file) {
-      this.error = active ? null : `no matching log in ${dir}`;
-      this.emit("poll");
-      return this.schedule(pollMs);
+    // 1. Which file is active?
+    if (!this.file || now - this.lastListAt >= listMs) {
+      const files = (await source.list()).filter((f) => include.test(f.name) && !exclude.test(f.name));
+      this.lastListAt = now;
+      files.sort((a, b) => b.rank - a.rank || b.name.localeCompare(a.name));
+      const active = files[0]?.name;
+      if (active && active !== this.file) {
+        // Finish whatever is left of the old file (if it hasn't been moved away yet).
+        if (this.file) await this.drain().catch(() => {});
+        await this.switchTo(active, "rotated");
+      }
+      if (!this.file) return this.done(`no matching log in ${source.label}`);
     }
 
-    // 2. Did the file change underneath us?
-    const full = path.join(dir, this.file);
-    const st = await source.stat(full);
-    if (!st) {
-      this.emit("poll");
-      return this.schedule(pollMs);
+    // 2. Read only the new bytes.
+    const chunk = await source.read(this.file!, this.offset, maxReadBytes);
+    if (!chunk) {
+      this.lastListAt = 0; // rotated away: look for the new file next time
+      return this.done(null);
     }
-    if (this.fileId && st.id !== this.fileId) {
-      await this.switchTo(this.file, "replaced");
-      this.fileId = st.id;
-    } else if (st.size < this.offset) {
+    this.size = chunk.size;
+
+    // 3. Did the file change underneath us?
+    if (this.fileId && chunk.id !== this.fileId) {
+      await this.switchTo(this.file!, "replaced");
+      return this.done(null, 0);
+    }
+    this.fileId = chunk.id;
+    if (chunk.size < this.offset) {
       this.offset = 0;
       this.emit("file", this.file, "truncated");
+      return this.done(null, 0);
     }
-    this.fileId = st.id;
-    this.size = st.size;
-
-    // 3. Read only the new bytes.
-    let more = false;
-    if (st.size > this.offset) {
-      const len = Math.min(st.size - this.offset, maxReadBytes);
-      more = st.size - this.offset > maxReadBytes;
-      this.consume(await source.read(full, this.offset, len), len === maxReadBytes);
+    if (chunk.size - this.offset > maxBacklogBytes) {
+      this.offset = chunk.size - backfillBytes;
+      this.emit("file", this.file, "skipped ahead");
+      return this.done(null, 0);
     }
-    this.error = null;
-    this.emit("poll");
-    // Catch up quickly on a backlog, otherwise wait a poll interval.
-    this.schedule(more ? 10 : pollMs);
+    const before = this.offset;
+    this.consume(chunk.data, chunk.data.length === maxReadBytes);
+    // Catch up on a backlog without waiting a full interval, but leave the server some air.
+    const behind = this.offset > before && chunk.size - before > maxReadBytes;
+    this.done(null, behind ? 50 : pollMs);
   }
 
-  private async drain(full: string) {
-    const st = await this.opts.source.stat(full);
-    if (!st || st.size <= this.offset) return;
-    const buf = await this.opts.source.read(full, this.offset, Math.min(st.size - this.offset, 64 * 1024 * 1024));
-    this.consume(buf, true);
+  private done(error: string | null, next = this.opts.pollMs) {
+    this.lastPollAt = Date.now();
+    this.failures = 0;
+    this.error = error;
+    this.emit("poll");
+    this.schedule(next);
+  }
+
+  private async drain() {
+    const { source, maxReadBytes, maxBacklogBytes } = this.opts;
+    for (let left = maxBacklogBytes; left > 0; left -= maxReadBytes) {
+      const chunk = await source.read(this.file!, this.offset, maxReadBytes);
+      if (!chunk?.data.length || chunk.id !== this.fileId) return;
+      this.consume(chunk.data, true);
+    }
   }
 
   private async switchTo(name: string, reason: string) {
-    const st = await this.opts.source.stat(path.join(this.opts.dir, name));
+    const st = await this.opts.source.read(name, 0, 0);
+    if (!st) return;
     this.file = name;
-    this.fileId = st?.id ?? null;
-    this.size = st?.size ?? 0;
+    this.fileId = st.id;
+    this.size = st.size;
     this.offset = 0;
-    if (this.firstFile && st) {
+    if (this.firstFile) {
       this.offset = Math.max(0, st.size - this.opts.backfillBytes);
       reason = this.offset > 0 ? "backfill" : "start";
     }
@@ -178,7 +159,7 @@ export class LogTailer extends EventEmitter {
 
   /** Emit complete lines; keep any partial last line for next time (by not advancing past it). */
   private consume(buf: Buffer, forcePartial: boolean) {
-    if (!buf.length) return;
+    if (!buf.length || this.stopped) return;
     let end = buf.lastIndexOf(0x0a);
     if (end < 0) {
       if (!forcePartial) return;

@@ -44,11 +44,11 @@ if (env.DEMO === "1") {
   const dir = "/demo-source";
   const log = fs.existsSync(dir) && fs.readdirSync(dir).find((f) => f.endsWith(".log") && fs.statSync(path.join(dir, f)).isFile());
   if (!log) {
-    console.error(`DEMO=1 but there is no .log file in ${dir}: check the sample log mount in compose.yaml`);
+    console.error(`DEMO=1 but there is no .log file in ${dir}: check the sample log mount in compose.demo.yaml`);
     process.exit(1);
   }
   // The demo always replays into its own folder, never into a mounted log share.
-  env.VSM_LOG_DIR = "/data/demo-logs";
+  env.VSM_LOG_DIR = "/tmp/demo-logs";
   fs.mkdirSync(env.VSM_LOG_DIR, { recursive: true });
   run("demo streamer", [
     "demo/streamer.mjs",

@@ -1,0 +1,14 @@
+# Adds a "Demo" source that replays the sample log:
+#   docker compose -f compose.yaml -f compose.demo.yaml up -d --build
+services:
+  vsm-log-streamer:
+    environment:
+      DEMO: "1"
+      DEMO_START: "13:40"
+    volumes:
+      - type: bind
+        source: "./vsmStudio - 2026-11-27 [vsm1a] 03-00.log"
+        target: /demo-source/vsmStudio - 2026-11-27 [vsm1a] 03-00.log
+        read_only: true
+        bind:
+          create_host_path: false

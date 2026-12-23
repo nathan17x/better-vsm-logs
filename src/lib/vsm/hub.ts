@@ -1,15 +1,18 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { loadConfig, type Config } from "./config";
 import { Grouper } from "./grouper";
 import { EntryParser, finalizeEntry } from "./parser";
 import { rawLines, summarize } from "./summarize";
-import { LogTailer } from "./tailer";
-import type { EventSummary, TailerStatus } from "./types";
+import { LocalFileSource, SmbFileSource, type FileSource } from "./source";
+import { LogTailer, type TailerOptions } from "./tailer";
+import { SERVER_IDS, type EventSummary, type SourceId, type SourceInfo, type TailerStatus } from "./types";
 
 /** Messages pushed to browsers over SSE. */
 export type HubMessage =
-  | { type: "snapshot"; events: EventSummary[]; status: TailerStatus }
+  | { type: "snapshot"; source: SourceId | null; events: EventSummary[]; status: TailerStatus | null; sources: SourceInfo[] }
   | { type: "events"; events: EventSummary[] }
-  | { type: "status"; status: TailerStatus }
+  | { type: "status"; status: TailerStatus; sources: SourceInfo[] }
   | { type: "file"; file: string; reason: string };
 
 type Listener = (msg: HubMessage) => void;
@@ -19,15 +22,23 @@ const FLUSH_MS = 250;
 const QUIET_FLUSH_MS = 1500;
 const SNAPSHOT_SIZE = 600;
 
-function config() {
-  const env = process.env;
+const env = process.env;
+/** Files that can be the active log, and the auxiliary ones to ignore. */
+export const LOG_INCLUDE = new RegExp(env.VSM_LOG_INCLUDE ?? "\\.log$", "i");
+export const LOG_EXCLUDE = new RegExp(env.VSM_LOG_EXCLUDE ?? "\\.(configSync|secondary)\\.log$", "i");
+
+function tailerOptions(source: FileSource): TailerOptions {
+  const remote = source instanceof SmbFileSource;
+  const pollMs = +(env.VSM_POLL_MS ?? 1000);
   return {
-    dir: path.resolve(env.VSM_LOG_DIR ?? "./demo-logs"),
-    include: new RegExp(env.VSM_LOG_INCLUDE ?? "\\.log$", "i"),
-    exclude: new RegExp(env.VSM_LOG_EXCLUDE ?? "\\.(configSync|secondary)\\.log$", "i"),
-    pollMs: +(env.VSM_POLL_MS ?? 1000),
+    source,
+    include: LOG_INCLUDE,
+    exclude: LOG_EXCLUDE,
+    pollMs,
+    listMs: remote ? +(env.VSM_LIST_MS ?? 5000) : pollMs,
     backfillBytes: +(env.VSM_BACKFILL_BYTES ?? 512 * 1024),
-    maxReadBytes: +(env.VSM_MAX_READ_BYTES ?? 4 * 1024 * 1024),
+    maxReadBytes: +(env.VSM_MAX_READ_BYTES ?? (remote ? 1024 * 1024 : 4 * 1024 * 1024)),
+    maxBacklogBytes: remote ? 16 * 1024 * 1024 : Infinity,
   };
 }
 
@@ -42,18 +53,24 @@ class Hub {
   private flushTimer: NodeJS.Timeout;
   private statusTimer: NodeJS.Timeout;
 
-  constructor() {
-    this.tailer = new LogTailer(config());
+  constructor(
+    readonly id: SourceId,
+    readonly label: string,
+    source: FileSource,
+    private sources: () => SourceInfo[],
+  ) {
+    this.grouper.idPrefix = `${id}-`;
+    this.tailer = new LogTailer(tailerOptions(source));
     this.tailer.on("lines", (lines: string[]) => this.ingest(lines));
     this.tailer.on("file", (name: string, reason: string) => this.onFile(name, reason));
     this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
-    this.statusTimer = setInterval(() => this.broadcast({ type: "status", status: this.status() }), 1000);
+    this.statusTimer = setInterval(() => this.broadcast({ type: "status", status: this.status(), sources: this.sources() }), 1000);
     this.tailer.start();
   }
 
   subscribe(fn: Listener) {
     this.listeners.add(fn);
-    fn({ type: "snapshot", events: this.snapshot(), status: this.status() });
+    fn({ type: "snapshot", source: this.id, events: this.snapshot(), status: this.status(), sources: this.sources() });
     return () => this.listeners.delete(fn);
   }
 
@@ -71,7 +88,7 @@ class Hub {
   status(): TailerStatus {
     const t = this.tailer;
     return {
-      dir: t.opts.dir,
+      dir: t.opts.source.label,
       file: t.file,
       offset: t.offset,
       size: t.size,
@@ -82,6 +99,12 @@ class Hub {
       entriesTotal: this.entriesTotal,
       pollMs: t.opts.pollMs,
     };
+  }
+
+  info(): SourceInfo {
+    const t = this.tailer;
+    const state = t.halted ? "stopped" : t.error ? "error" : t.lastPollAt ? "ok" : "connecting";
+    return { id: this.id, label: this.label, state, error: t.error, file: t.file };
   }
 
   private ingest(lines: string[]) {
@@ -150,10 +173,76 @@ class Hub {
   }
 }
 
-// One hub per server process (survives dev hot reloads).
-const g = globalThis as unknown as { __vsmHub?: Hub };
+/** All the sources being followed, each with its own hub, so their events never mix. */
+class Hubs {
+  private hubs = new Map<SourceId, Hub>();
+  private running = new Map<SourceId, string>();
+  private streams = new Set<() => void>();
 
-export function getHub(): Hub {
-  if (!g.__vsmHub) g.__vsmHub = new Hub();
-  return g.__vsmHub;
+  constructor() {
+    if (env.DEMO === "1") {
+      this.add("demo", "Demo", new LocalFileSource(path.resolve(/* turbopackIgnore: true */ env.VSM_LOG_DIR ?? "./demo-logs")));
+    } else if (env.VSM_LOG_DIR) {
+      this.add("local", "Local folder", new LocalFileSource(path.resolve(/* turbopackIgnore: true */ env.VSM_LOG_DIR)));
+    } else if (env.NODE_ENV !== "production" && existsSync("./demo-logs")) {
+      this.add("demo", "Demo", new LocalFileSource(path.resolve("./demo-logs")));
+    }
+    this.apply(loadConfig());
+  }
+
+  /** Start, restart or stop servers to match the config. Unchanged ones keep running. */
+  apply(config: Config) {
+    let changed = false;
+    for (const id of SERVER_IDS) {
+      const c = config[id];
+      const key = c ? JSON.stringify([c.address, c.folder, c.username, c.password]) : undefined;
+      // Saving again also retries a server that gave up on a refused login.
+      if (key === this.running.get(id) && !this.hubs.get(id)?.tailer.halted) continue;
+      changed = true;
+      this.hubs.get(id)?.dispose();
+      this.hubs.delete(id);
+      this.running.delete(id);
+      if (c && key) {
+        this.add(id, id === "primary" ? "Primary" : "Secondary", new SmbFileSource(c));
+        this.running.set(id, key);
+      }
+    }
+    // Browsers reconnect on their own and pick up the new set.
+    if (changed) for (const close of [...this.streams]) close();
+  }
+
+  subscribe(wanted: string | null, fn: Listener, close: () => void) {
+    this.streams.add(close);
+    const hub = this.hubs.get(wanted as SourceId) ?? this.fallback();
+    const off = hub?.subscribe(fn);
+    if (!hub) fn({ type: "snapshot", source: null, events: [], status: null, sources: [] });
+    return () => {
+      this.streams.delete(close);
+      off?.();
+    };
+  }
+
+  /** Event ids start with their source: "primary-…". */
+  detail(eventId: string) {
+    return this.hubs.get(eventId.split("-")[0] as SourceId)?.detail(eventId) ?? null;
+  }
+
+  sources = (): SourceInfo[] =>
+    (["primary", "secondary", "local", "demo"] as const).flatMap((id) => this.hubs.get(id)?.info() ?? []);
+
+  private fallback() {
+    const first = this.sources()[0];
+    return first && this.hubs.get(first.id);
+  }
+
+  private add(id: SourceId, label: string, source: FileSource) {
+    this.hubs.set(id, new Hub(id, label, source, this.sources));
+  }
+}
+
+// One set per server process (survives dev hot reloads).
+const g = globalThis as unknown as { __vsmHubs?: Hubs };
+
+export function getHubs(): Hubs {
+  return (g.__vsmHubs ??= new Hubs());
 }

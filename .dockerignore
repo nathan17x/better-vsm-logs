@@ -3,11 +3,13 @@
 .claude
 node_modules
 demo-logs
+data
+.venv
 # Captured logs are production data: mounted at runtime, never baked into the image.
 *.log
 .env*
 .DS_Store
 *.tsbuildinfo
 Dockerfile
-compose.yaml
+compose*.yaml
 README.md

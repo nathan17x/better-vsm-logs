@@ -1,8 +1,9 @@
 "use client";
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Pause, Play, Search, Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { FileText, Pause, Play, Search, Settings, Trash2 } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { Category, EventSummary } from "@/lib/vsm/types";
@@ -10,12 +11,13 @@ import { CATEGORIES, CATEGORY_ORDER, logTime } from "./categories";
 import { CategoryFilter } from "./category-filter";
 import { DemoBar } from "./demo-bar";
 import { EventRow } from "./event-row";
+import { SourceSwitch } from "./source-switch";
 import { useEventStream } from "./use-event-stream";
 
 const PAGE = 300;
 
 export function Dashboard() {
-  const { events, status, connected, lastFile, clear } = useEventStream();
+  const { events, status, connected, source: sourceId, sources, lastFile, clear, select } = useEventStream();
   const [enabled, setEnabled] = useState<Set<Category>>(
     () => new Set(CATEGORY_ORDER.filter((c) => CATEGORIES[c].defaultOn)),
   );
@@ -78,10 +80,20 @@ export function Dashboard() {
           <span className={cn("size-2 rounded-full", connected ? "bg-emerald-500" : "bg-rose-500")} />
           {connected ? "live" : "disconnected"}
         </span>
+        {sources && sources.length > 1 && (
+          <SourceSwitch
+            sources={sources}
+            value={sourceId}
+            onChange={(id) => {
+              setFrozen(null);
+              select(id);
+            }}
+          />
+        )}
         {status && (
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={status.dir}>
             <FileText className="size-3.5 shrink-0" />
-            <span className="truncate">{status.file ?? "waiting for log…"}</span>
+            <span className="truncate">{status.file ?? status.dir}</span>
             {status.file && (
               <span className="shrink-0 tabular-nums">
                 · {(status.offset / 1024 / 1024).toFixed(1)} MB read · poll {status.pollMs} ms
@@ -96,9 +108,17 @@ export function Dashboard() {
             {lastFile.reason === "rotated" ? "log rotated" : lastFile.reason} → {lastFile.file}
           </span>
         )}
+        <Link
+          href="/config"
+          title="Server settings"
+          aria-label="Server settings"
+          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "ml-auto")}
+        >
+          <Settings />
+        </Link>
       </header>
 
-      <DemoBar />
+      {sourceId === "demo" && <DemoBar />}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
@@ -127,7 +147,18 @@ export function Dashboard() {
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {visible.length === 0 ? (
           <div className="p-10 text-center text-sm text-muted-foreground">
-            {events.length === 0 ? "Waiting for log activity…" : "No events match the current filters."}
+            {sources?.length === 0 ? (
+              <>
+                <p>No VSM servers are set up yet.</p>
+                <Link href="/config" className={cn(buttonVariants({ size: "sm" }), "mt-4")}>
+                  Set up servers
+                </Link>
+              </>
+            ) : events.length === 0 ? (
+              "Waiting for log activity…"
+            ) : (
+              "No events match the current filters."
+            )}
           </div>
         ) : (
           <>

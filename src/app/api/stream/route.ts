@@ -1,10 +1,10 @@
 import { connection } from "next/server";
-import { getHub, type HubMessage } from "@/lib/vsm/hub";
+import { getHubs, type HubMessage } from "@/lib/vsm/hub";
 
 // Server-Sent Events: a snapshot of recent events, then incremental updates.
 export async function GET(request: Request) {
   await connection();
-  const hub = getHub();
+  const wanted = new URL(request.url).searchParams.get("source");
   const encoder = new TextEncoder();
   let cleanup = () => {};
 
@@ -13,18 +13,20 @@ export async function GET(request: Request) {
       const send = (msg: HubMessage) => {
         controller.enqueue(encoder.encode(`event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`));
       };
-      const unsubscribe = hub.subscribe(send);
+      controller.enqueue(encoder.encode("retry: 1000\n\n"));
+      const close = () => {
+        cleanup();
+        try {
+          controller.close();
+        } catch {}
+      };
+      const unsubscribe = getHubs().subscribe(wanted, send, close);
       const ping = setInterval(() => controller.enqueue(encoder.encode(`: ping\n\n`)), 15_000);
       cleanup = () => {
         clearInterval(ping);
         unsubscribe();
       };
-      request.signal.addEventListener("abort", () => {
-        cleanup();
-        try {
-          controller.close();
-        } catch {}
-      });
+      request.signal.addEventListener("abort", close);
     },
     cancel() {
       cleanup();

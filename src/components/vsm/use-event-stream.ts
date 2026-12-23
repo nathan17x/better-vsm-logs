@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { EventSummary, TailerStatus } from "@/lib/vsm/types";
+import type { EventSummary, SourceId, SourceInfo, TailerStatus } from "@/lib/vsm/types";
 
 const MAX_EVENTS = 3000;
+const SOURCE_KEY = "vsm-source";
 
 export interface StreamState {
   connected: boolean;
   status: TailerStatus | null;
+  /** The source being shown, and everything available to switch to (null until connected). */
+  source: SourceId | null;
+  sources: SourceInfo[] | null;
   /** Newest first. */
   events: EventSummary[];
   /** Bumped when the list changes; cheap memo key. */
@@ -21,7 +25,7 @@ export interface StreamState {
  */
 class EventStore {
   private map = new Map<string, EventSummary>();
-  private state: StreamState = { connected: false, status: null, events: [], version: 0, lastFile: null };
+  private state: StreamState = { connected: false, status: null, source: null, sources: null, events: [], version: 0, lastFile: null };
   private listeners = new Set<() => void>();
   private es: EventSource | null = null;
   private frame = 0;
@@ -38,7 +42,23 @@ class EventStore {
 
   connect() {
     if (++this.refs > 1 || this.es) return;
-    const es = new EventSource("/api/stream");
+    this.open();
+  }
+
+  /** Show another server's events. Remembered for next time. */
+  select(source: SourceId) {
+    if (source === this.state.source) return;
+    localStorage.setItem(SOURCE_KEY, source);
+    this.es?.close();
+    this.map.clear();
+    this.dirty = true;
+    this.patch({ source, status: null, lastFile: null });
+    this.open();
+  }
+
+  private open() {
+    const wanted = localStorage.getItem(SOURCE_KEY);
+    const es = new EventSource(`/api/stream${wanted ? `?source=${encodeURIComponent(wanted)}` : ""}`);
     this.es = es;
     es.onopen = () => this.patch({ connected: true });
     es.onerror = () => this.patch({ connected: false });
@@ -47,7 +67,7 @@ class EventStore {
       this.map.clear();
       for (const e of msg.events as EventSummary[]) this.map.set(e.id, e);
       this.dirty = true;
-      this.patch({ status: msg.status, connected: true });
+      this.patch({ status: msg.status, source: msg.source, sources: msg.sources, connected: true });
     });
     es.addEventListener("events", (ev) => {
       const msg = JSON.parse((ev as MessageEvent).data);
@@ -56,7 +76,8 @@ class EventStore {
       this.schedule();
     });
     es.addEventListener("status", (ev) => {
-      this.patch({ status: JSON.parse((ev as MessageEvent).data).status });
+      const msg = JSON.parse((ev as MessageEvent).data);
+      this.patch({ status: msg.status, sources: msg.sources });
     });
     es.addEventListener("file", (ev) => {
       const msg = JSON.parse((ev as MessageEvent).data);
@@ -104,7 +125,7 @@ class EventStore {
 
 let store: EventStore | null = null;
 const getStore = () => (store ??= new EventStore());
-const SERVER_STATE: StreamState = { connected: false, status: null, events: [], version: 0, lastFile: null };
+const SERVER_STATE: StreamState = { connected: false, status: null, source: null, sources: null, events: [], version: 0, lastFile: null };
 
 export function useEventStream() {
   const s = getStore();
@@ -119,5 +140,5 @@ export function useEventStream() {
     };
   }, [s]);
   const state = useSyncExternalStore(s.subscribe, s.get, () => SERVER_STATE);
-  return { ...state, clear: () => s.clear() };
+  return { ...state, clear: () => s.clear(), select: (id: SourceId) => s.select(id) };
 }
