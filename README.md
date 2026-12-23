@@ -4,6 +4,8 @@ Live, readable Lawo VSM logs in your browser. Each action (a route, storage grou
 
 It reads the logs over a normal Windows file share, so nothing gets installed on the VSM servers.
 
+![The event list, with GPI routes, format changes, a storage group and warnings](docs/screenshot.png)
+
 ## Quickstart
 
 You need Docker, and a Windows share of the VSM log folder with a read-only account.
@@ -20,7 +22,7 @@ cd better-vsm-logs
 docker compose up -d --build
 ```
 
-Open http://localhost:3000/config, fill in your primary and secondary servers, press **Test connection**, then **Save**.
+Open http://localhost:5555/config, fill in your primary and secondary servers, press **Test connection**, then **Save**.
 
 - **Address:** IP or host name, like `10.0.0.10`
 - **Log folder:** the share name plus any subfolders, like `Logs\VSM`, or a whole `\\server\share\folder` path
@@ -28,7 +30,7 @@ Open http://localhost:3000/config, fill in your primary and secondary servers, p
 
 ## Before you use it in production
 
-- The app has no login. Anyone who can reach port 3000 can read the logs and change the settings, so keep it on a trusted network.
+- The app has no login. Anyone who can reach port 5555 can read the logs and change the settings, so keep it on a trusted network.
 - Passwords are stored unencrypted in the container's Docker volume.
 - SMB access has been tested against Samba, not Windows yet. Try your secondary server first and watch it through a log rotation.
 
@@ -54,7 +56,7 @@ python3 -m venv .venv && .venv/bin/pip install -r smb/requirements.txt
 pnpm dev
 ```
 
-To replay a saved log while developing, run `pnpm demo` in a second terminal.
+The development server is at http://localhost:3000. To replay a saved log while developing, run `pnpm demo` in a second terminal.
 
 [How it works](docs/how-it-works.md) covers the load on the VSM servers, how events are grouped, and the code layout. Optional settings are in [.env.example](.env.example).
 

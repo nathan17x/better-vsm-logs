@@ -26,6 +26,8 @@ export function Dashboard() {
   const [frozen, setFrozen] = useState<EventSummary[] | null>(null);
   const [limit, setLimit] = useState(PAGE);
   const listRef = useRef<HTMLDivElement>(null);
+  /** Paused by scrolling down, as opposed to the Pause button. */
+  const autoPaused = useRef(false);
 
   // Pause: keep showing the list as it was; newer events wait.
   const source = frozen ?? events;
@@ -52,16 +54,27 @@ export function Dashboard() {
 
   const waiting = frozen ? Math.max(0, events.length - frozen.length) : 0;
 
-  // Auto-pause while the user is scrolled down reading.
+  // Auto-pause while the user is scrolled down reading, and resume once they're back at the top.
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
     const onScroll = () => {
-      if (el.scrollTop > 40 && !frozen) setFrozen(events);
+      if (el.scrollTop > 40 && !frozen) {
+        autoPaused.current = true;
+        setFrozen(events);
+      } else if (el.scrollTop <= 1 && frozen && autoPaused.current) {
+        autoPaused.current = false;
+        setFrozen(null);
+      }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, [events, frozen]);
+
+  const pause = () => {
+    autoPaused.current = false;
+    setFrozen(events);
+  };
 
   const resume = () => {
     setFrozen(null);
@@ -133,7 +146,7 @@ export function Dashboard() {
               className="h-7 w-64 pl-7 text-xs"
             />
           </div>
-          <Button variant={frozen ? "secondary" : "ghost"} size="sm" onClick={() => (frozen ? resume() : setFrozen(events))}>
+          <Button variant={frozen ? "secondary" : "ghost"} size="sm" onClick={() => (frozen ? resume() : pause())}>
             {frozen ? <Play /> : <Pause />}
             {frozen ? `Resume${waiting ? ` (${waiting} new)` : ""}` : "Pause"}
           </Button>

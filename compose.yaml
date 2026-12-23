@@ -7,7 +7,7 @@ services:
     container_name: better-vsm-logs
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "5555:3000"
     volumes:
       # Server settings, including passwords.
       - config:/data
