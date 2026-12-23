@@ -1,0 +1,13 @@
+.git
+.next
+.claude
+node_modules
+demo-logs
+# Captured logs are production data: mounted at runtime, never baked into the image.
+*.log
+.env*
+.DS_Store
+*.tsbuildinfo
+Dockerfile
+compose.yaml
+README.md

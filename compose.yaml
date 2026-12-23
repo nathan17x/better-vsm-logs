@@ -1,0 +1,25 @@
+services:
+  vsm-log-streamer:
+    build: .
+    image: vsm-log-streamer
+    container_name: vsm-log-streamer
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Demo mode replays the sample log. For real logs, set DEMO to "0" and swap the mount below.
+      DEMO: "1"
+      DEMO_START: "13:40"
+    volumes:
+      - type: bind
+        source: "./vsmStudio - 2026-11-27 [vsm1a] 03-00.log"
+        target: /demo-source/vsmStudio - 2026-11-27 [vsm1a] 03-00.log
+        read_only: true
+        bind:
+          create_host_path: false
+      # Real logs: the VSM share, mounted read-only on the host (see README).
+      # - /mnt/vsm-logs:/logs:ro
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
