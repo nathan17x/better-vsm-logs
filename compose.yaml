@@ -1,10 +1,10 @@
 # Servers are set up in the app, on the /config page.
 # To add the demo replayer, use compose.demo.yaml as well (see README).
 services:
-  vsm-log-streamer:
+  better-vsm-logs:
     build: .
-    image: vsm-log-streamer
-    container_name: vsm-log-streamer
+    image: better-vsm-logs
+    container_name: better-vsm-logs
     restart: unless-stopped
     ports:
       - "3000:3000"

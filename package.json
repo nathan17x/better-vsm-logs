@@ -1,5 +1,5 @@
 {
-  "name": "vsm-log-streamer",
+  "name": "better-vsm-logs",
   "version": "0.1.0",
   "private": true,
   "scripts": {

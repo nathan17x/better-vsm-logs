@@ -54,7 +54,7 @@ if (env.DEMO === "1") {
     "demo/streamer.mjs",
     "--source", path.join(dir, log),
     "--out", env.VSM_LOG_DIR,
-    "--start", env.DEMO_START || "13:40",
+    ...(env.DEMO_START ? ["--start", env.DEMO_START] : []),
     "--speed", env.DEMO_SPEED || "1",
   ]);
 }

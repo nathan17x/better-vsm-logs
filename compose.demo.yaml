@@ -1,14 +1,15 @@
-# Adds a "Demo" source that replays the sample log:
-#   docker compose -f compose.yaml -f compose.demo.yaml up -d --build
+# Adds a "Demo" source that replays a saved log from this folder:
+#   DEMO_LOG="my-log.log" docker compose -f compose.yaml -f compose.demo.yaml up -d --build
 services:
-  vsm-log-streamer:
+  better-vsm-logs:
     environment:
       DEMO: "1"
-      DEMO_START: "13:40"
+      # Time to start from, like "13:40". Blank starts at the beginning.
+      DEMO_START: ${DEMO_START:-}
     volumes:
       - type: bind
-        source: "./vsmStudio - 2026-11-27 [vsm1a] 03-00.log"
-        target: /demo-source/vsmStudio - 2026-11-27 [vsm1a] 03-00.log
+        source: "./${DEMO_LOG:?set DEMO_LOG to the name of a .log file in this folder}"
+        target: "/demo-source/${DEMO_LOG}"
         read_only: true
         bind:
           create_host_path: false
