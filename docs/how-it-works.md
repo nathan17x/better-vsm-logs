@@ -36,6 +36,12 @@ pnpm analyze "<file>.log" 13:41 30
 pnpm tsx scripts/inspect.ts "<file>.log" 13:41:58 storageGroup
 ```
 
+## Reporting unclassified lines
+
+**Export unclassified** downloads a text file with every entry in the Unclassified buckets of the server being shown, sorted by header pattern. Raw lines are included in full, so the file is enough to write new rules from. It covers the events still in memory (about the last 4000 of all types), whatever filters are set in the browser.
+
+The lines contain signal names and IP addresses from your system, so check the file before posting it publicly.
+
 ## Demo replayer
 
 `pnpm demo` replays the sample log (the `*.log` in the project root) into `./demo-logs`, paced by the log's own timestamps. Control it from the **DEMO** bar in the app, or from its terminal:
@@ -64,10 +70,12 @@ Other options: `--speed 10`, `--paused`, `--port 4100`, `--source <file>`, `--ou
 | `src/lib/vsm/parser.ts` | Turns lines into entries (header plus continuation lines) |
 | `src/lib/vsm/grouper.ts` | Turns entries into events |
 | `src/lib/vsm/summarize.ts` | Turns an event into a title, details and category |
+| `src/lib/vsm/report.ts` | Builds the report of unclassified entries |
 | `src/lib/vsm/hub.ts` | One hub per source; pushes updates to browsers |
 | `src/app/api/config` | Read, save and test server settings |
 | `src/app/api/stream` | SSE stream: a snapshot, then updates |
 | `src/app/api/events/[id]` | Raw lines for one event |
+| `src/app/api/unclassified` | Download the report of unclassified entries |
 | `src/app/api/demo/*` | Proxy to the demo streamer |
 | `src/components/vsm/*` | Dashboard UI |
 
