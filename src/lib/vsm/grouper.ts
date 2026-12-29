@@ -148,6 +148,10 @@ export class Grouper {
     return all.slice(Math.max(0, all.length - n));
   }
 
+  ofKind(kind: GroupKind): Group[] {
+    return [...this.groups.values()].filter((g) => g.kind === kind);
+  }
+
   clear() {
     this.groups.clear();
     this.tagIndex.clear();

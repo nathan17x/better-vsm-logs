@@ -3,6 +3,7 @@ import path from "node:path";
 import { loadConfig, type Config } from "./config";
 import { Grouper } from "./grouper";
 import { EntryParser, finalizeEntry } from "./parser";
+import { unclassifiedReport } from "./report";
 import { rawLines, summarize } from "./summarize";
 import { LocalFileSource, SmbFileSource, type FileSource } from "./source";
 import { LogTailer, type TailerOptions } from "./tailer";
@@ -83,6 +84,11 @@ class Hub {
     const g = this.grouper.get(id);
     if (!g) return null;
     return { summary: summarize(g), lines: rawLines(g).map((l) => l.text), truncated: g.count > g.entries.length };
+  }
+
+  /** Text report of everything in the Unclassified buckets. */
+  unclassified() {
+    return unclassifiedReport(this.grouper.ofKind("other"), this.label);
   }
 
   status(): TailerStatus {
@@ -225,6 +231,10 @@ class Hubs {
   /** Event ids start with their source: "primary-…". */
   detail(eventId: string) {
     return this.hubs.get(eventId.split("-")[0] as SourceId)?.detail(eventId) ?? null;
+  }
+
+  unclassified(source: string | null) {
+    return this.hubs.get(source as SourceId)?.unclassified() ?? null;
   }
 
   sources = (): SourceInfo[] =>

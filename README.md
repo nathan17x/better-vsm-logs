@@ -34,6 +34,10 @@ Open http://localhost:5555/config, fill in your primary and secondary servers, p
 - Passwords are stored unencrypted in the container's Docker volume.
 - SMB access has been tested against Samba, not Windows yet. Try your secondary server first and watch it through a log rotation.
 
+## Lines it doesn't recognise
+
+Log lines without a matching rule are labelled **Unclassified**. Press **Export unclassified** to download them all as a text file, ready to hand over for adding new rules.
+
 ## Try it with a saved log
 
 Put a VSM `.log` file in this folder and pass its name. It's replayed at its original pace, and you can skip through it.

@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { FileText, Pause, Play, Search, Settings, Trash2 } from "lucide-react";
+import { Download, FileText, Pause, Play, Search, Settings, Trash2 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -145,6 +145,17 @@ export function Dashboard() {
             {frozen ? <Play /> : <Pause />}
             {frozen ? `Resume${waiting ? ` (${waiting} new)` : ""}` : "Pause"}
           </Button>
+          {sourceId && (
+            <a
+              href={`/api/unclassified?source=${sourceId}`}
+              download
+              title="Download a report of all unclassified log lines"
+              className={buttonVariants({ variant: "ghost", size: "sm" })}
+            >
+              <Download />
+              Export unclassified
+            </a>
+          )}
           <Button variant="ghost" size="icon-sm" title="Clear list" onClick={() => { clear(); setFrozen(null); }}>
             <Trash2 />
           </Button>
