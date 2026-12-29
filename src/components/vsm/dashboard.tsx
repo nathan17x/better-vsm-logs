@@ -6,13 +6,18 @@ import { Download, FileText, Pause, Play, Search, Settings, Trash2 } from "lucid
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { matchesQuery } from "@/lib/vsm/filter";
 import type { Category, EventSummary } from "@/lib/vsm/types";
 import { CATEGORIES, CATEGORY_ORDER, logTime } from "./categories";
 import { CategoryFilter } from "./category-filter";
 import { DemoBar } from "./demo-bar";
 import { EventRow } from "./event-row";
+import { HistoryView } from "./history-view";
+import { LogFiles } from "./log-files";
 import { SourceSwitch } from "./source-switch";
+import { Timeline } from "./timeline";
 import { useEventStream } from "./use-event-stream";
+import { useHistory, type HistoryTarget } from "./use-history";
 
 const PAGE = 300;
 
@@ -25,6 +30,9 @@ export function Dashboard() {
   const q = useDeferredValue(query.trim().toLowerCase());
   const [frozen, setFrozen] = useState<EventSummary[] | null>(null);
   const [limit, setLimit] = useState(PAGE);
+  /** The old log being shown, if any. The live events keep arriving behind it. */
+  const [target, setTarget] = useState<HistoryTarget | null>(null);
+  const history = useHistory(target, enabled, q);
   const listRef = useRef<HTMLDivElement>(null);
   /** Scrolled away from the top since the list last resumed. */
   const away = useRef(false);
@@ -43,12 +51,7 @@ export function Dashboard() {
       if (!enabled.has(e.category)) return false;
       // A background bucket whose only entry was lifted out into its own event.
       if (e.entryCount === 0) return false;
-      if (!q) return true;
-      return (
-        e.title.toLowerCase().includes(q) ||
-        e.subtitle?.toLowerCase().includes(q) ||
-        e.details.some((d) => d.toLowerCase().includes(q))
-      );
+      return matchesQuery(e, q);
     });
   }, [source, enabled, q]);
 
@@ -69,7 +72,18 @@ export function Dashboard() {
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, [events]);
+  }, [events, target]);
+
+  const openLog = (file: string, at?: number) => {
+    if (sourceId) setTarget({ source: sourceId, file, at });
+  };
+  const goLive = () => {
+    setTarget(null);
+    setFrozen(null);
+    away.current = false;
+  };
+  const oldest = events.at(-1);
+  const newest = events[0];
 
   const resume = () => {
     setFrozen(null);
@@ -93,7 +107,7 @@ export function Dashboard() {
             sources={sources}
             value={sourceId}
             onChange={(id) => {
-              setFrozen(null);
+              goLive();
               select(id);
             }}
           />
@@ -126,11 +140,23 @@ export function Dashboard() {
         </Link>
       </header>
 
-      {sourceId === "demo" && <DemoBar />}
+      {!target && sourceId === "demo" && <DemoBar />}
+      {/* The demo bar has a timeline of its own. */}
+      {!target && sourceId !== "demo" && status?.file && status.fileStart != null && newest && (
+        <div className="border-b bg-muted/20 px-4 py-2">
+          <Timeline
+            first={status.fileStart}
+            last={Math.max(status.fileStart, newest.end)}
+            value={null}
+            onSeek={(at) => openLog(status.file!, at)}
+          />
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <CategoryFilter enabled={enabled} counts={counts} onChange={setEnabled} />
+        <CategoryFilter enabled={enabled} counts={target ? (history.view?.counts ?? {}) : counts} onChange={setEnabled} />
+        {sourceId && <LogFiles key={sourceId} source={sourceId} current={target?.file ?? null} onOpen={openLog} />}
         <div className="ml-auto flex items-center gap-2">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -141,66 +167,82 @@ export function Dashboard() {
               className="h-7 w-64 pl-7 text-xs"
             />
           </div>
-          <Button variant={frozen ? "secondary" : "ghost"} size="sm" onClick={() => (frozen ? resume() : setFrozen(events))}>
-            {frozen ? <Play /> : <Pause />}
-            {frozen ? `Resume${waiting ? ` (${waiting} new)` : ""}` : "Pause"}
-          </Button>
+          {!target && (
+            <Button variant={frozen ? "secondary" : "ghost"} size="sm" onClick={() => (frozen ? resume() : setFrozen(events))}>
+              {frozen ? <Play /> : <Pause />}
+              {frozen ? `Resume${waiting ? ` (${waiting} new)` : ""}` : "Pause"}
+            </Button>
+          )}
           {sourceId && (
             <a
-              href={`/api/unclassified?source=${sourceId}`}
+              href={`/api/unclassified?source=${sourceId}${target ? `&file=${encodeURIComponent(target.file)}` : ""}`}
               download
-              title="Download a report of all unclassified log lines"
+              title={target ? "Download a report of the unclassified lines in this log" : "Download a report of all unclassified log lines"}
               className={buttonVariants({ variant: "ghost", size: "sm" })}
             >
               <Download />
               Export unclassified
             </a>
           )}
-          <Button variant="ghost" size="icon-sm" title="Clear list" onClick={() => { clear(); setFrozen(null); }}>
-            <Trash2 />
-          </Button>
+          {!target && (
+            <Button variant="ghost" size="icon-sm" title="Clear list" onClick={() => { clear(); setFrozen(null); }}>
+              <Trash2 />
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Event list */}
-      {/* No scroll anchoring: near the top it would push the list down as events arrive, pausing it. */}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
-        {visible.length === 0 ? (
-          <div className="p-10 text-center text-sm text-muted-foreground">
-            {sources?.length === 0 ? (
-              <>
-                <p>No VSM servers are set up yet.</p>
-                <Link href="/config" className={cn(buttonVariants({ size: "sm" }), "mt-4")}>
-                  Set up servers
-                </Link>
-              </>
-            ) : events.length === 0 ? (
-              "Waiting for log activity…"
-            ) : (
-              "No events match the current filters."
-            )}
-          </div>
-        ) : (
-          <>
-            {visible.slice(0, limit).map((e) => (
-              <EventRow key={e.id} event={e} />
-            ))}
-            {visible.length > limit && (
+      {target ? (
+        <HistoryView key={target.file} target={target} history={history} onOpen={openLog} onLive={goLive} />
+      ) : (
+        <>
+        {/* Event list */}
+        {/* No scroll anchoring: near the top it would push the list down as events arrive, pausing it. */}
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
+          {visible.length === 0 ? (
+            <div className="p-10 text-center text-sm text-muted-foreground">
+              {sources?.length === 0 ? (
+                <>
+                  <p>No VSM servers are set up yet.</p>
+                  <Link href="/config" className={cn(buttonVariants({ size: "sm" }), "mt-4")}>
+                    Set up servers
+                  </Link>
+                </>
+              ) : events.length === 0 ? (
+                "Waiting for log activity…"
+              ) : (
+                "No events match the current filters."
+              )}
+            </div>
+          ) : (
+            <>
+              {visible.slice(0, limit).map((e) => (
+                <EventRow key={e.id} event={e} />
+              ))}
               <div className="p-3 text-center">
-                <Button variant="outline" size="sm" onClick={() => setLimit((l) => l + PAGE)}>
-                  Show older ({visible.length - limit} more)
-                </Button>
+                {visible.length > limit ? (
+                  <Button variant="outline" size="sm" onClick={() => setLimit((l) => l + PAGE)}>
+                    Show older ({visible.length - limit} more)
+                  </Button>
+                ) : (
+                  oldest?.file && (
+                    <Button variant="outline" size="sm" onClick={() => openLog(oldest.file, oldest.start)}>
+                      Continue in {oldest.file}
+                    </Button>
+                  )
+                )}
               </div>
-            )}
-          </>
-        )}
-      </div>
+            </>
+          )}
+        </div>
 
-      <footer className="flex items-center gap-4 border-t px-4 py-1.5 text-[11px] text-muted-foreground tabular-nums">
-        <span>{visible.length.toLocaleString()} shown / {source.length.toLocaleString()} events</span>
-        {status && <span>{status.entriesTotal.toLocaleString()} log entries parsed</span>}
-        {source[0] && <span className="ml-auto">latest {logTime(source[0].end, false)}</span>}
-      </footer>
+        <footer className="flex items-center gap-4 border-t px-4 py-1.5 text-[11px] text-muted-foreground tabular-nums">
+          <span>{visible.length.toLocaleString()} shown / {source.length.toLocaleString()} events</span>
+          {status && <span>{status.entriesTotal.toLocaleString()} log entries parsed</span>}
+          {source[0] && <span className="ml-auto">latest {logTime(source[0].end, false)}</span>}
+        </footer>
+        </>
+      )}
     </div>
   );
 }

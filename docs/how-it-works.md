@@ -8,6 +8,8 @@
 - After an error, retries back off to one every 30 s. A refused login isn't retried until you save the settings again, so it can't lock the account.
 - After a long gap, the app skips to the end of the log instead of pulling more than 16 MB.
 
+- Old logs are read only when someone opens one, or drags the timeline: the whole file, 1 MB at a time with a short rest in between. See [Old logs](#old-logs).
+
 The active log is the newest file matching `VSM_LOG_INCLUDE` and not `VSM_LOG_EXCLUDE` (`configSync` and `secondary` logs by default). See `.env.example` for all settings.
 
 ## How events are grouped (`src/lib/vsm/grouper.ts`)
@@ -36,9 +38,26 @@ pnpm analyze "<file>.log" 13:41 30
 pnpm tsx scripts/inspect.ts "<file>.log" 13:41:58 storageGroup
 ```
 
+## When the log rotates
+
+Within `VSM_LIST_MS` of a newer file appearing, the app reads what is left of the old one and moves on to the new one. Events from the old file stay in the list. The server keeps the last 4000 events in memory, and a page that is opened or reloaded starts with the last 600.
+
+## Old logs
+
+`src/lib/vsm/history.ts` reads one file from start to end through the same parser and grouper as the live log, and answers searches and time jumps from memory.
+
+- It lists the log folder and the folders directly inside it (up to 20), and opens `.log`, `.log.gz` and `.zip` files. The names must pass `VSM_LOG_INCLUDE` and `VSM_LOG_EXCLUDE`.
+- The last two opened logs per server stay in memory until nobody has looked at them for 10 minutes.
+- Of a log over `VSM_HISTORY_MAX_BYTES` (200 MB), only the end is opened, and the page says so. A compressed log over that size is refused.
+- The current log can be opened this way too. That is what the timeline above the live list does.
+
+## Format changes
+
+A source format change is an error if VSM calls it critical or flapping. A flapping change that belongs to another event, such as a route, marks that event as an error.
+
 ## Reporting unclassified lines
 
-**Export unclassified** downloads a text file with every entry in the Unclassified buckets of the server being shown, sorted by header pattern. Raw lines are included in full, so the file is enough to write new rules from. It covers the events still in memory (about the last 4000 of all types), whatever filters are set in the browser.
+**Export unclassified** downloads a text file with every entry in the Unclassified buckets of the server being shown, sorted by header pattern. Raw lines are included in full, so the file is enough to write new rules from. It covers the events still in memory (about the last 4000 of all types), whatever filters are set in the browser. While an old log is open, it covers that whole log instead.
 
 The lines contain signal names and IP addresses from your system, so check the file before posting it publicly.
 
@@ -71,14 +90,17 @@ Other options: `--speed 10`, `--paused`, `--port 4100`, `--source <file>`, `--ou
 | `src/lib/vsm/grouper.ts` | Turns entries into events |
 | `src/lib/vsm/summarize.ts` | Turns an event into a title, details and category |
 | `src/lib/vsm/report.ts` | Builds the report of unclassified entries |
+| `src/lib/vsm/history.ts` | Opens old logs on request |
+| `src/lib/vsm/unpack.ts` | Reads `.gz` and `.zip` logs |
 | `src/lib/vsm/hub.ts` | One hub per source; pushes updates to browsers |
 | `src/app/api/config` | Read, save and test server settings |
 | `src/app/api/stream` | SSE stream: a snapshot, then updates |
 | `src/app/api/events/[id]` | Raw lines for one event |
+| `src/app/api/history` | List old logs, and read events from one |
 | `src/app/api/unclassified` | Download the report of unclassified entries |
 | `src/app/api/demo/*` | Proxy to the demo streamer |
 | `src/components/vsm/*` | Dashboard UI |
 
 ## Not done yet
 
-- **Persistence.** Events are held in memory only (about the last 4000). PocketBase is the natural next step for history and search across restarts.
+- **Persistence.** Events are held in memory only (about the last 4000), and old logs are read again each time they are opened. Searching across several logs at once would need a database such as PocketBase.

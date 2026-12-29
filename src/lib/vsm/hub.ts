@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { loadConfig, type Config } from "./config";
 import { Grouper } from "./grouper";
+import { History } from "./history";
 import { EntryParser, finalizeEntry } from "./parser";
 import { unclassifiedReport } from "./report";
 import { rawLines, summarize } from "./summarize";
@@ -24,6 +25,8 @@ const QUIET_FLUSH_MS = 1500;
 const SNAPSHOT_SIZE = 600;
 
 const env = process.env;
+/** Old logs bigger than this are opened from this many bytes before their end. */
+const HISTORY_MAX_BYTES = +(env.VSM_HISTORY_MAX_BYTES ?? 200 * 1024 * 1024);
 /** Files that can be the active log, and the auxiliary ones to ignore. */
 export const LOG_INCLUDE = new RegExp(env.VSM_LOG_INCLUDE ?? "\\.log$", "i");
 export const LOG_EXCLUDE = new RegExp(env.VSM_LOG_EXCLUDE ?? "\\.(configSync|secondary)\\.log$", "i");
@@ -45,6 +48,8 @@ function tailerOptions(source: FileSource): TailerOptions {
 
 class Hub {
   readonly tailer: LogTailer;
+  readonly history: History;
+  private fileStart: number | null = null;
   private parser = new EntryParser();
   private grouper = new Grouper();
   private summaries = new Map<string, EventSummary>();
@@ -62,6 +67,14 @@ class Hub {
   ) {
     this.grouper.idPrefix = `${id}-`;
     this.tailer = new LogTailer(tailerOptions(source));
+    this.history = new History({
+      source,
+      idPrefix: `${id}-`,
+      accept: (name) => LOG_INCLUDE.test(name) && !LOG_EXCLUDE.test(name),
+      activeFile: () => this.tailer.file,
+      maxBytes: HISTORY_MAX_BYTES,
+      pauseMs: source instanceof SmbFileSource ? 50 : 0,
+    });
     this.tailer.on("lines", (lines: string[]) => this.ingest(lines));
     this.tailer.on("file", (name: string, reason: string) => this.onFile(name, reason));
     this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
@@ -81,13 +94,14 @@ class Hub {
   }
 
   detail(id: string) {
-    const g = this.grouper.get(id);
+    const g = this.grouper.get(id) ?? this.history.detail(id);
     if (!g) return null;
     return { summary: summarize(g), lines: rawLines(g).map((l) => l.text), truncated: g.count > g.entries.length };
   }
 
-  /** Text report of everything in the Unclassified buckets. */
-  unclassified() {
+  /** Text report of everything in the Unclassified buckets, live or of an opened old log. */
+  unclassified(file: string | null) {
+    if (file) return this.history.unclassified(file, this.label);
     return unclassifiedReport(this.grouper.ofKind("other"), this.label);
   }
 
@@ -104,6 +118,7 @@ class Hub {
       bytesTotal: t.bytesTotal,
       entriesTotal: this.entriesTotal,
       pollMs: t.opts.pollMs,
+      fileStart: this.fileStart,
     };
   }
 
@@ -129,6 +144,17 @@ class Hub {
     this.grouper.file = name;
     this.flush();
     this.broadcast({ type: "file", file: name, reason });
+    this.fileStart = null;
+    this.findStart(name).catch(() => {});
+  }
+
+  /** Reading may have begun near the end of the file, so look up when it starts for the timeline. */
+  private async findStart(name: string) {
+    const chunk = await this.tailer.opts.source.read(name, 0, 64 * 1024);
+    if (!chunk || this.tailer.file !== name) return;
+    const parser = new EntryParser(name);
+    const first = [...parser.push(chunk.data.toString("utf8").split("\n")), ...parser.flush()][0];
+    this.fileStart = first?.ts ?? null;
   }
 
   private flush() {
@@ -173,6 +199,7 @@ class Hub {
   }
 
   dispose() {
+    this.history.dispose();
     this.tailer.stop();
     clearInterval(this.flushTimer);
     clearInterval(this.statusTimer);
@@ -233,8 +260,12 @@ class Hubs {
     return this.hubs.get(eventId.split("-")[0] as SourceId)?.detail(eventId) ?? null;
   }
 
-  unclassified(source: string | null) {
-    return this.hubs.get(source as SourceId)?.unclassified() ?? null;
+  history(source: string | null) {
+    return this.hubs.get(source as SourceId)?.history ?? null;
+  }
+
+  unclassified(source: string | null, file: string | null) {
+    return this.hubs.get(source as SourceId)?.unclassified(file) ?? null;
   }
 
   sources = (): SourceInfo[] =>

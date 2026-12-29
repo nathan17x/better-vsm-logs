@@ -7,7 +7,7 @@ Kept deliberately gentle on the server:
   * nothing here can write: no other operations exist
 
 First line in:  {"host", "port", "username", "password", "folder"}   (stdin, so never visible in `ps`)
-Then requests:  {"id", "op": "list"}  |  {"id", "op": "read", "name", "offset", "length"}
+Then requests:  {"id", "op": "list"}  |  {"id", "op": "listAll"}  |  {"id", "op": "read", "name", "offset", "length"}
 """
 
 import base64
@@ -21,6 +21,7 @@ from smbprotocol.exceptions import SMBAuthenticationError, SMBException
 
 logging.disable(logging.CRITICAL)
 CONNECT_TIMEOUT = 8
+MAX_SUBFOLDERS = 20
 
 # NTSTATUS -> (kind, message). "auth" errors are not retried: repeats could lock the account.
 STATUS = {
@@ -75,19 +76,35 @@ class Folder:
             "connection_timeout": CONNECT_TIMEOUT,
         }
 
-    def list(self, _req):
-        files = []
-        with smbclient.scandir(self.root, search_pattern="*.log", **self.conn) as it:
+    def scan(self, folder, pattern):
+        files, folders = [], []
+        path = ntpath.join(self.root, folder) if folder else self.root
+        with smbclient.scandir(path, search_pattern=pattern, **self.conn) as it:
             for e in it:
                 info = e.smb_info
                 if e.is_dir():
+                    folders.append(e.name)
                     continue
+                name = f"{folder}/{e.name}" if folder else e.name
                 created, written = ms(info.creation_time), ms(info.last_write_time)
-                files.append({"name": e.name, "size": info.end_of_file, "created": created, "written": written})
+                files.append({"name": name, "size": info.end_of_file, "created": created, "written": written})
+        return files, folders
+
+    def list(self, _req):
+        return {"files": self.scan("", "*.log")[0]}
+
+    def list_all(self, _req):
+        """Old logs too: any file type (they may be zipped), and one level of folders."""
+        files, folders = self.scan("", "*")
+        for folder in folders[:MAX_SUBFOLDERS]:
+            try:
+                files += self.scan(folder, "*")[0]
+            except (SMBException, OSError):
+                pass  # not readable for this account
         return {"files": files}
 
     def read(self, req):
-        path = ntpath.join(self.root, req["name"])
+        path = ntpath.join(self.root, req["name"].replace("/", "\\"))
         try:
             f = smbclient.open_file(path, mode="rb", buffering=0, share_access="rwd", **self.conn)
         except OSError as exc:
@@ -112,7 +129,7 @@ class Folder:
 
 def main():
     folder = Folder(json.loads(sys.stdin.readline()))
-    ops = {"list": folder.list, "read": folder.read}
+    ops = {"list": folder.list, "listAll": folder.list_all, "read": folder.read}
     for line in sys.stdin:
         req = json.loads(line)
         try:
