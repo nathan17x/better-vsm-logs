@@ -10,6 +10,8 @@ export interface LogFile {
   size: number;
   /** Sort key for "which log is active": highest wins. */
   rank: number;
+  /** Last modified. */
+  written: number;
 }
 
 export interface Chunk {
@@ -28,6 +30,8 @@ export interface FileSource {
   /** Shown in the UI. */
   readonly label: string;
   list(): Promise<LogFile[]>;
+  /** Also other file types, and folders one level down, where old logs may be moved. "/"-separated names. */
+  listAll(): Promise<LogFile[]>;
   /** Up to `length` bytes from `offset`; null if the file is gone. Length 0 only checks the size. */
   read(name: string, offset: number, length: number): Promise<Chunk | null>;
   dispose(): void;
@@ -46,17 +50,31 @@ export class SourceError extends Error {
   }
 }
 
+const MAX_SUBFOLDERS = 20;
+
 export class LocalFileSource implements FileSource {
   constructor(readonly label: string) {}
 
   async list() {
-    const names = await fs.readdir(/* turbopackIgnore: true */ this.label).catch(() => [] as string[]);
-    const out: LogFile[] = [];
+    return (await this.scan("")).files;
+  }
+
+  async listAll() {
+    const { files, folders } = await this.scan("");
+    for (const f of folders.slice(0, MAX_SUBFOLDERS)) files.push(...(await this.scan(`${f}/`)).files);
+    return files;
+  }
+
+  private async scan(prefix: string) {
+    const names = await fs.readdir(path.join(/* turbopackIgnore: true */ this.label, prefix)).catch(() => [] as string[]);
+    const files: LogFile[] = [];
+    const folders: string[] = [];
     for (const name of names) {
-      const st = await fs.stat(path.join(/* turbopackIgnore: true */ this.label, name)).catch(() => null);
-      if (st?.isFile()) out.push({ name, size: st.size, rank: st.mtimeMs });
+      const st = await fs.stat(path.join(/* turbopackIgnore: true */ this.label, prefix, name)).catch(() => null);
+      if (st?.isFile()) files.push({ name: prefix + name, size: st.size, rank: st.mtimeMs, written: st.mtimeMs });
+      else if (st?.isDirectory()) folders.push(name);
     }
-    return out;
+    return { files, folders };
   }
 
   async read(name: string, offset: number, length: number) {
@@ -100,14 +118,23 @@ export class SmbFileSource implements FileSource {
     this.label = `\\\\${cfg.address}\\${cfg.folder}`;
   }
 
-  async list() {
-    const r = await this.request({ op: "list" });
+  list() {
+    return this.listing("list");
+  }
+
+  listAll() {
+    return this.listing("listAll");
+  }
+
+  private async listing(op: string) {
+    const r = await this.request({ op });
     return (r.files ?? []).map((f) => ({
       name: f.name,
       size: f.size,
       // Windows doesn't update "modified" in listings while a file is still being written, so the
       // newest *created* log is the active one. A copied-in old log has modified < created.
       rank: Math.min(f.created, f.written),
+      written: f.written,
     }));
   }
 

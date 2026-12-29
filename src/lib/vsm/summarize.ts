@@ -44,7 +44,10 @@ export function summarize(g: Group): EventSummary {
     for (const f of failures.slice(0, 8)) details.push(`✕ ${describeConfirm(f)}`);
     if (failures.length > 8) details.push(`… ${failures.length - 8} more failures`);
   }
-  const hasError = s.hasError || failures.length > 0;
+  // A flapping source is a problem even when the entry was linked to a route or another event.
+  const flapping = g.entries.filter(isFlapping);
+  if (g.kind !== "format") for (const f of flapping.slice(0, 8)) details.push(`✕ Flapping format: ${formatSender(f.head).sender}`);
+  const hasError = s.hasError || failures.length > 0 || flapping.length > 0;
   return { ...base, ...s, details, hasError };
 }
 
@@ -415,17 +418,28 @@ function describeFormat(g: Group): Description {
     };
   }
   const critical = src.head.startsWith("critical");
-  const m = /\{(.*?)\} - (<.*?>|".*?") - (.*)$/.exec(src.head);
-  const sender = m ? clean(m[2]) : "source";
+  const flapping = g.entries.some(isFlapping);
+  const label = flapping ? "Flapping format" : critical ? "Critical format change" : "Format change";
+  const { m, sender } = formatSender(src.head);
   const fmt = m ? formatShort(m[3]) : "";
   return {
-    category: critical ? "error" : "format",
-    title: `${critical ? "Critical format change" : "Format change"}: ${sender}${fmt ? ` → ${fmt}` : ""}`,
+    category: critical || flapping ? "error" : "format",
+    title: `${label}: ${sender}${fmt ? ` → ${fmt}` : ""}`,
     subtitle: `${m?.[1] ?? ""}${targets.size ? ` · ${targets.size} receiver${targets.size === 1 ? "" : "s"} fixed up` : ""}`,
     details: [...targets].map((t) => `fix-up ${t}`),
     routes: [],
-    hasError: critical,
+    hasError: critical || flapping,
   };
+}
+
+/** `"flapping" source format change detected {…} - …`: the format keeps changing back and forth. */
+function isFlapping(e: LogEntry) {
+  return e.kind === "formatSource" && /\bflapping\b/i.test(e.head.split("source format change")[0]);
+}
+
+function formatSender(head: string) {
+  const m = /\{(.*?)\} - (<.*?>|".*?") - (.*)$/.exec(head);
+  return { m, sender: m ? clean(m[2]) : "source" };
 }
 
 function formatShort(sdp: string) {

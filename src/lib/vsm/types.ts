@@ -117,6 +117,8 @@ export interface TailerStatus {
   bytesTotal: number;
   entriesTotal: number;
   pollMs: number;
+  /** Log time of the first entry in the current file. */
+  fileStart: number | null;
 }
 
 export const SERVER_IDS = ["primary", "secondary"] as const;
@@ -140,6 +142,45 @@ export interface SourceInfo {
   error: string | null;
   file: string | null;
 }
+
+/** A log that can be opened from the History list. */
+export interface HistoryFile {
+  /** Path inside the log folder, "/"-separated. */
+  file: string;
+  /** The log's own name, the same after it has been moved or compressed. */
+  log: string;
+  size: number;
+  written: number;
+  /** The one being followed live. */
+  active: boolean;
+}
+
+export type HistoryPage =
+  | { state: "loading"; progress: number }
+  | {
+      state: "ready";
+      file: string;
+      active: boolean;
+      /** Too big to load whole: this is only the end of it. */
+      truncated: boolean;
+      first: number;
+      last: number;
+      total: number;
+      /** How many events match the filters. */
+      matching: number;
+      counts: Partial<Record<Category, number>>;
+      /** Matching events over time, from `first` to `last` in equal steps. */
+      histogram: number[];
+      /** Newest first. */
+      events: EventSummary[];
+      hasOlder: boolean;
+      hasNewer: boolean;
+      /** The event at the requested time. */
+      anchor: string | null;
+      /** The logs before and after this one. */
+      older: string | null;
+      newer: string | null;
+    };
 
 /** Result of "Test connection". */
 export interface TestResult {
